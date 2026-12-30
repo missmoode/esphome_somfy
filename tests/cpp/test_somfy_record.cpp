@@ -69,7 +69,7 @@ bool same(const SlotRecord &a, const SlotRecord &b) {
                                                       a.tilt_inverted == b.tilt_inverted &&
                                                       a.my_tilt_step == b.my_tilt_step)) &&
          std::equal(std::begin(a.key), std::end(a.key), std::begin(b.key)) && a.target_node == b.target_node &&
-         a.remotes == b.remotes;
+         a.remotes == b.remotes && a.control_remotes == b.control_remotes;
 }
 
 bool decodes(const SlotRecord &rec) {
@@ -154,6 +154,29 @@ void test_record_rules() {
   check(!slot_record_check(r).empty(), "unsorted remotes refused");
   r.remotes = {r.remote_id};
   check(!slot_record_check(r).empty(), "own id as a followed remote refused");
+}
+
+void test_control_remotes() {
+  std::printf("control remotes\n");
+  SlotRecord r = rts_record();
+  const std::vector<uint8_t> before = slot_record_encode(r);
+  check(slot_add_remote(r, 0x150000, true).empty() && slot_remote_controls(r, 0x150000), "linked as control");
+  check(r.remotes.size() == 3 && !slot_remote_controls(r, 0x111111), "the others still follow");
+  check(!slot_add_remote(r, 0x150000, true).empty(), "same mode twice refused");
+  check(decodes(r), "record round trip");
+  BackupFile file;
+  const std::string line = slot_line(r);
+  check(line.find("150000:control") != std::string::npos, "marked in the backup");
+  check(parses(line, file) && file.slots.size() == 1 && same(file.slots[0].rec, r), "backup round trip");
+  check(slot_add_remote(r, 0x111111, true).empty() && slot_add_remote(r, 0x111111, false).empty() &&
+            !slot_remote_controls(r, 0x111111) && r.remotes.size() == 3,
+        "switched to control and back");
+  check(slot_remove_remote(r, 0x150000).empty() && r.control_remotes.empty(), "unlink clears the mode");
+  check(slot_record_encode(r) == before, "without control remotes the blob is the old layout");
+  r.control_remotes = {0x333333};
+  check(!slot_record_check(r).empty(), "a control remote must be linked");
+  r = iohc_record();
+  check(slot_add_remote(r, 0x150000, true).empty() && !slot_record_check(r).empty(), "refused for io-homecontrol");
 }
 
 void test_remotes() {
@@ -276,6 +299,7 @@ void test_refusals() {
 int main() {
   test_record_rules();
   test_remotes();
+  test_control_remotes();
   test_blob();
   test_hex();
   test_backup_round_trip();

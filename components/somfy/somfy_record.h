@@ -69,6 +69,9 @@ struct SlotRecord {
   uint8_t key[IOHC_KEY_BYTES]{};  ///< io-homecontrol only; all zero for RTS
   uint32_t target_node{0};        ///< 2W only
   std::vector<uint32_t> remotes;  ///< sorted, unique
+  /// RTS only, a sorted subset of `remotes`: not paired with the motor, so a
+  /// press on one makes the slot send the command itself.
+  std::vector<uint32_t> control_remotes;
 };
 
 const char *slot_protocol_name(SlotProtocol protocol);
@@ -80,8 +83,10 @@ std::string slot_record_check(const SlotRecord &rec);
 /// Label rules alone (the page edits it on its own).
 std::string slot_label_check(const std::string &label);
 
-/// Add or remove a followed remote; empty on success, else why not.
-std::string slot_add_remote(SlotRecord &rec, uint32_t remote);
+/// Add or remove a linked remote; empty on success, else why not.  Adding a
+/// linked remote in the other mode (follow or control) switches it.
+std::string slot_add_remote(SlotRecord &rec, uint32_t remote, bool control = false);
+bool slot_remote_controls(const SlotRecord &rec, uint32_t remote);
 std::string slot_remove_remote(SlotRecord &rec, uint32_t remote);
 
 /// The NVS blob: magic, version, fields, FNV-1a checksum.

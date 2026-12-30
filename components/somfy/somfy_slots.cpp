@@ -338,6 +338,14 @@ void SomfySlotBank::append_json(std::string &out) {
         json_string(out, slot_hex24(rec.remotes[r]));
       }
       out += ']';
+      json_field(out, "control");
+      out += '[';
+      for (size_t r = 0; r < rec.control_remotes.size(); r++) {
+        if (r > 0)
+          out += ',';
+        json_string(out, slot_hex24(rec.control_remotes[r]));
+      }
+      out += ']';
       const cover::Cover *c = this->cover_(i);
       json_field(out, "position");
       char pos[12];
@@ -407,7 +415,10 @@ std::string SomfySlotBank::handle(const std::string &action, uint8_t slot, const
     uint32_t remote = 0;
     if (!param("remote", text) || !slot_parse_hex24(text, remote))
       return "remote must be a hex id";
-    std::string why = action == "link" ? this->store_->link(slot, remote) : this->store_->unlink(slot, remote);
+    bool control = false;
+    if (param("control", text) && !parse_bool(text, control))
+      return "control must be 0 or 1";
+    std::string why = action == "link" ? this->store_->link(slot, remote, control) : this->store_->unlink(slot, remote);
     if (!why.empty())
       return why;
     this->apply_(slot);
@@ -596,6 +607,8 @@ void SomfyRtsSlots::apply_(uint8_t i) {
   cover.set_close_duration(rec.close_ms);
   for (const uint32_t remote : rec.remotes)
     cover.add_receive_remote_code(remote);
+  for (const uint32_t remote : rec.control_remotes)
+    cover.add_control_remote_code(remote);
   cover.set_enabled(true);
 }
 

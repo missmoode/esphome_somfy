@@ -34,7 +34,8 @@ web page /              <- slots: virtual remote, counter, travel times, linked 
 The hub does all radio TX/RX and protocol framing. Each slot holds one virtual remote: its id, rolling code
 counter (RTS and iohc 1W), key (iohc), travel times, MY position and up to 8 linked physical remotes. A slot
 drives the same time-based cover as before: commands from Home Assistant or the page are sent on the slot's
-own counter, and a press on a linked physical remote moves the position estimate. A slot follows **only**
+own counter, and a press on a linked physical remote moves the position estimate (or, for an RTS
+[control remote](#control-remotes-rts), makes the slot send the command). A slot reacts **only** to
 its linked remotes; a slot with none follows no remote.
 
 ## Required hardware
@@ -194,7 +195,8 @@ A slot holds two different kinds of remote, and the page keeps them apart:
   with the motor (PROG). Leave it blank and the node picks a free one.
 - **Linked remotes** are your **physical** remotes. The node only listens to them: a press on a linked
   remote moves the slot's position estimate in Home Assistant, so it stays right when someone uses the
-  wall remote. Linking sends nothing over the radio and changes nothing on the motor.
+  wall remote. Linking sends nothing over the radio and changes nothing on the motor. Only an RTS
+  [control remote](#control-remotes-rts)'s presses are sent on.
 
 > [!CAUTION]
 > Never type a physical remote's id (from *Heard*) as a slot's remote id. The node would transmit as that
@@ -215,6 +217,23 @@ A slot holds two different kinds of remote, and the page keeps them apart:
 4. **Reboot** from the banner, so Home Assistant gets the new entity.
 5. **Backup**: download a fresh backup (see [Backup and restore](#backup-and-restore)).
 
+### Control remotes (RTS)
+
+A followed remote talks to the motor directly, so the estimate drifts whenever only one of the motor and the
+node hears a press. A **control remote** is one the motor does not know: the node hears the press and sends
+the slot's own command, so a press the node misses moves nothing. The motor can still miss the node's
+command; press again to resend it.
+
+A spare channel of a multi-channel remote works well, as each channel has its own id. Select the channel,
+press a button, and under *Heard* pick the slot and press **Control**. Don't pair that channel with the motor.
+
+- Up, Down and MY are sent on. PROG and button combinations are ignored.
+- The command goes out about 0.3 s after the button is **released**, since the node cannot transmit over
+  the remote. This includes MY (stop). Holding a button sends one ordinary command.
+- The remote does nothing while the node is off; keep a paired remote or channel as a fallback.
+- Firmware without this feature reports a slot with a control remote as unreadable. Switch it back to
+  follow, or unlink it, before going back.
+
 ### What each control does
 
 - **New remote** on an empty slot: a label (the Home Assistant entity name), open and close times, the
@@ -229,7 +248,8 @@ A slot holds two different kinds of remote, and the page keeps them apart:
   remotes are left out. **Link** attaches the heard remote to the chosen slot: from then on a press on it
   moves that slot's position estimate in Home Assistant. Nothing is transmitted. One remote may be linked
   to several slots (a group remote), and a slot takes up to 8 remotes; a slot with none follows no remote.
-  Remove a link with the x on its chip.
+  Remove a link with the x on its chip. **Control** (RTS) links it as a
+  [control remote](#control-remotes-rts) instead; press the other button to switch modes.
 - **Edit** changes the label, times, repeat count, MY position (iohc) and the counter. Moving the counter
   by hand resyncs a remote without pairing again; the motor ignores codes it has already seen, so move it
   back only to undo a mistake.
@@ -280,7 +300,7 @@ The **Backup & restore** card downloads one CSV file and uploads it again.
   - `slot`: one row per used slot: the counter's `key` and `namespace`, the remote `id` (hex), the next
     rolling code as `counter`, then protocol, slot number, label, key and node id (iohc), times in ms, MY
     position in hundredths of a percent, repeat count, the tilt fields and the linked remotes (hex,
-    space-separated).
+    space-separated, `:control` after a control remote's id).
   - `rts` / `iohc`: a counter only (the first five columns), as written by the YAML-cover firmware. It
     restores the counter of the slot that uses that `key`, `namespace` and `id`; other rows are skipped.
 - Restore **validates the whole file before it writes anything**. A malformed row refuses the file and

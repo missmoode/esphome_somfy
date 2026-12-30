@@ -369,9 +369,9 @@
     });
 
     var rem = el("div", "row remotes");
-    rem.appendChild(el("span", "muted", s.remotes.length ? "Follows:" : "Follows no physical remote"));
+    rem.appendChild(el("span", "muted", s.remotes.length ? "Linked:" : "Follows no physical remote"));
     s.remotes.forEach(function (r) {
-      var chip = el("span", "chip", r + " ");
+      var chip = el("span", "chip", r + (s.control.indexOf(r) >= 0 ? " (control) " : " (follow) "));
       var x = el("a", null, "x");
       x.href = "#";
       x.title = "Unlink";
@@ -430,6 +430,17 @@
           slotAction({ bank: bank.bank, slot: sel.value, action: "link", remote: h.id });
         };
         row.appendChild(b);
+        if (!bank.iohc) {
+          var c = el("button", "ghost", "Control");
+          c.title = "For a remote or channel NOT paired with the motor: the node sends the command";
+          c.onclick = function () {
+            if (confirm("Use " + h.id + " as a control remote? Only for a remote or channel that is not paired " +
+                "with the motor itself, or every press reaches it twice.")) {
+              slotAction({ bank: bank.bank, slot: sel.value, action: "link", remote: h.id, control: "1" });
+            }
+          };
+          row.appendChild(c);
+        }
       }
       wrap.appendChild(row);
     });

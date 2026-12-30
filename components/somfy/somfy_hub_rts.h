@@ -5,6 +5,7 @@
 #ifdef USE_SOMFY_RTS
 
 #include "esphome/core/component.h"
+#include "esphome/core/hal.h"
 #include "esphome/components/remote_transmitter/remote_transmitter.h"
 // remote_base rather than remote_receiver: RemoteReceiverBase is what carries
 // register_listener, and it is auto-loaded with the transmitter. ESPHome only
@@ -83,9 +84,15 @@ class SomfyRtsHub : public Component, public remote_base::RemoteReceiverListener
   // Devices should filter by remote_code themselves.
   void register_rx_callback(RtsRxCallback callback) { this->rx_callbacks_.push_back(std::move(callback)); }
 
+  /// No remote is sending: a button still held repeats its frame every ~143 ms
+  /// (callbacks see only the first copy), and one copy may be missed.
+  bool rx_quiet() const { return millis() - this->rx_last_ms_ >= RX_QUIET_MS; }
+
   bool on_receive(remote_base::RemoteReceiveData data) override;
 
  protected:
+  static constexpr uint32_t RX_QUIET_MS = 300;
+
   remote_transmitter::RemoteTransmitterComponent *remote_transmitter_{nullptr};
 
   remote_base::RemoteReceiverBase *remote_receiver_{nullptr};

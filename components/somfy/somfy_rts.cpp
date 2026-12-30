@@ -19,6 +19,11 @@ void SomfyCover::on_rts_frame_(const RtsDecodedFrame &frame) {
   if (!this->enabled_ || !this->is_allowed_remote_(frame.remote_code))
     return;
 
+  if (this->is_control_remote_(frame.remote_code)) {
+    this->queue_relay_(frame);
+    return;
+  }
+
   switch (frame.command) {
     case RtsCommand::Up:
     case RtsCommand::MyUp:
@@ -37,6 +42,60 @@ void SomfyCover::on_rts_frame_(const RtsDecodedFrame &frame) {
 
     default:
       break;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Control remotes: the motor does not know them, so the cover sends the command
+// ---------------------------------------------------------------------------
+
+bool SomfyCover::is_control_remote_(uint32_t code) const {
+  return std::find(this->control_remote_codes_.begin(), this->control_remote_codes_.end(), code) !=
+         this->control_remote_codes_.end();
+}
+
+void SomfyCover::queue_relay_(const RtsDecodedFrame &frame) {
+  // Only plain presses: PROG and button combinations are setup gestures.
+  if (frame.command != RtsCommand::Up && frame.command != RtsCommand::Down && frame.command != RtsCommand::My)
+    return;
+  // The hub may report one long press twice if reception drops out part way. A
+  // second MY would send a stopped motor to its favourite position.
+  if (frame.remote_code == this->relay_frame_.remote_code && frame.rolling_code == this->relay_frame_.rolling_code)
+    return;
+
+  // MY right after a move that was never sent, on a resting cover: the two
+  // cancel out. Sent alone, MY would mean "go to favourite".
+  const bool cancels = frame.command == RtsCommand::My && this->relay_pending_ &&
+                       this->relay_frame_.command != RtsCommand::My &&
+                       this->current_operation == cover::COVER_OPERATION_IDLE;
+  this->relay_pending_ = !cancels;
+  this->relay_frame_ = frame;
+}
+
+void SomfyCover::run_relay_() {
+  // Transmitting over the remote would lose both signals.
+  if (!this->relay_pending_ || !this->hub_->rx_quiet())
+    return;
+  this->relay_pending_ = false;
+
+  if (this->relay_frame_.command == RtsCommand::My) {
+    this->make_call().set_command_stop().perform();
+    return;
+  }
+  const bool up = this->relay_frame_.command == RtsCommand::Up;
+  const auto op = up ? cover::COVER_OPERATION_OPENING : cover::COVER_OPERATION_CLOSING;
+  const float target = up ? cover::COVER_OPEN : cover::COVER_CLOSED;
+  if (!this->rx_sync_.active() && this->current_operation == op) {
+    // Pressed again while the estimate already moves that way: the motor may
+    // have missed the first command, and the base machine would send nothing.
+    this->target_position_ = target;
+    if (up) {
+      this->open();
+    } else {
+      this->close();
+    }
+  } else {
+    this->make_call().set_position(target).perform();
   }
 }
 
@@ -112,6 +171,8 @@ void SomfyCover::setup() {
 // ---------------------------------------------------------------------------
 
 void SomfyCover::loop() {
+  this->run_relay_();
+
   if (this->rx_sync_.active()) {
     const uint32_t full_duration_ms = this->rx_sync_.opening() ? this->open_duration_ : this->close_duration_;
     const RxSyncUpdate update = this->rx_sync_.update(millis(), full_duration_ms);

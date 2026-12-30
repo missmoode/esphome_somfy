@@ -92,11 +92,11 @@ std::string SlotStore::remove(uint8_t i) {
   return "";
 }
 
-std::string SlotStore::link(uint8_t i, uint32_t remote) {
+std::string SlotStore::link(uint8_t i, uint32_t remote, bool control) {
   if (i >= this->count() || this->states_[i] != SlotState::USED)
     return "slot is not in use";
   SlotRecord rec = this->records_[i];
-  const std::string why = slot_add_remote(rec, remote);
+  const std::string why = slot_add_remote(rec, remote, control);
   return why.empty() ? this->put(i, rec) : why;
 }
 

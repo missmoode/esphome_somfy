@@ -69,7 +69,7 @@ class SlotStore {
   /// Store `rec` in slot i (new or replacing); empty on success, else why not.
   std::string put(uint8_t i, const SlotRecord &rec);
   std::string remove(uint8_t i);
-  std::string link(uint8_t i, uint32_t remote);
+  std::string link(uint8_t i, uint32_t remote, bool control = false);
   std::string unlink(uint8_t i, uint32_t remote);
 
   /// A free id: 24-bit, non-zero, not the broadcast id, not used by a slot.

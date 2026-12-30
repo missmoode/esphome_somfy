@@ -19,6 +19,12 @@ constexpr uint8_t RECORD_VERSION = 1;
 constexpr uint8_t FLAG_HAS_MY = 0x01;
 constexpr uint8_t FLAG_VENETIAN = 0x02;
 constexpr uint8_t FLAG_TILT_INVERTED = 0x04;
+/// A u8 mask over `remotes` follows them.  Absent without control remotes, so
+/// those records stay byte-identical to the ones older firmware reads.
+constexpr uint8_t FLAG_CONTROL_REMOTES = 0x08;
+static_assert(SLOT_MAX_REMOTES <= 8, "the control mask is one byte");
+/// Marks a control remote in the backup's remotes cell ("0A0B0C:control").
+constexpr const char *CONTROL_SUFFIX = ":control";
 constexpr uint32_t FNV_OFFSET = 2166136261u;
 constexpr uint32_t FNV_PRIME = 16777619u;
 
@@ -170,21 +176,31 @@ bool parse_flag(const std::string &s, bool &out) {
 }
 
 /// Space-separated remote ids, at most SLOT_MAX_REMOTES; an empty cell is none.
-bool parse_remotes(const std::string &s, std::vector<uint32_t> &out) {
+/// Ids with CONTROL_SUFFIX also go to `control`.
+bool parse_remotes(const std::string &s, std::vector<uint32_t> &out, std::vector<uint32_t> &control) {
+  const std::string suffix = CONTROL_SUFFIX;
   out.clear();
+  control.clear();
   size_t pos = 0;
   while (pos < s.size()) {
     const size_t space = s.find(' ', pos);
-    const std::string tok = s.substr(pos, space == std::string::npos ? std::string::npos : space - pos);
+    std::string tok = s.substr(pos, space == std::string::npos ? std::string::npos : space - pos);
     pos = space == std::string::npos ? s.size() : space + 1;
     if (tok.empty())
       continue;
+    const bool controls =
+        tok.size() > suffix.size() && tok.compare(tok.size() - suffix.size(), suffix.size(), suffix) == 0;
+    if (controls)
+      tok.resize(tok.size() - suffix.size());
     uint32_t id = 0;
     if (!slot_parse_hex24(tok, id))
       return false;
     out.push_back(id);
+    if (controls)
+      control.push_back(id);
   }
   std::sort(out.begin(), out.end());
+  std::sort(control.begin(), control.end());
   return out.size() <= SLOT_MAX_REMOTES && std::adjacent_find(out.begin(), out.end()) == out.end();
 }
 
@@ -261,7 +277,7 @@ std::string parse_slot_row(const std::vector<std::string> &f, BackupSlotRow &r) 
   } else if (!f[COL_TILT_STEPS].empty() || !f[COL_TILT_INVERTED].empty() || !f[COL_MY_TILT_STEP].empty()) {
     return "tilt cells must be empty unless venetian is 1";
   }
-  if (!parse_remotes(f[COL_REMOTES], rec.remotes))
+  if (!parse_remotes(f[COL_REMOTES], rec.remotes, rec.control_remotes))
     return "remotes must be up to " + std::to_string(SLOT_MAX_REMOTES) + " distinct hex ids";
   return slot_record_check(rec);
 }
@@ -345,20 +361,40 @@ std::string slot_record_check(const SlotRecord &rec) {
     if (r == 0 || r > REMOTE_ID_MAX || r == rec.remote_id || (i > 0 && r <= rec.remotes[i - 1]))
       return "remotes must be distinct 24-bit ids, sorted, other than the slot's own";
   }
+  if (!rec.control_remotes.empty() && rec.protocol != SlotProtocol::RTS)
+    return "control remotes are RTS only";
+  for (size_t i = 0; i < rec.control_remotes.size(); i++) {
+    const uint32_t r = rec.control_remotes[i];
+    if (!std::binary_search(rec.remotes.begin(), rec.remotes.end(), r) || (i > 0 && r <= rec.control_remotes[i - 1]))
+      return "control remotes must be linked remotes, sorted";
+  }
   return "";
 }
 
-std::string slot_add_remote(SlotRecord &rec, uint32_t remote) {
+bool slot_remote_controls(const SlotRecord &rec, uint32_t remote) {
+  return std::binary_search(rec.control_remotes.begin(), rec.control_remotes.end(), remote);
+}
+
+std::string slot_add_remote(SlotRecord &rec, uint32_t remote, bool control) {
   if (remote == 0 || remote > REMOTE_ID_MAX)
     return "remote id must be 000001..FFFFFF";
   if (remote == rec.remote_id)
     return "that is this slot's own id";
   auto it = std::lower_bound(rec.remotes.begin(), rec.remotes.end(), remote);
-  if (it != rec.remotes.end() && *it == remote)
+  const bool linked = it != rec.remotes.end() && *it == remote;
+  if (linked && slot_remote_controls(rec, remote) == control)
     return "already linked";
-  if (rec.remotes.size() >= SLOT_MAX_REMOTES)
-    return "at most " + std::to_string(SLOT_MAX_REMOTES) + " remotes per slot";
-  rec.remotes.insert(it, remote);
+  if (!linked) {
+    if (rec.remotes.size() >= SLOT_MAX_REMOTES)
+      return "at most " + std::to_string(SLOT_MAX_REMOTES) + " remotes per slot";
+    rec.remotes.insert(it, remote);
+  }
+  auto ctl = std::lower_bound(rec.control_remotes.begin(), rec.control_remotes.end(), remote);
+  if (control) {
+    rec.control_remotes.insert(ctl, remote);
+  } else if (linked) {
+    rec.control_remotes.erase(ctl);
+  }
   return "";
 }
 
@@ -367,6 +403,9 @@ std::string slot_remove_remote(SlotRecord &rec, uint32_t remote) {
   if (it == rec.remotes.end() || *it != remote)
     return "not linked";
   rec.remotes.erase(it);
+  auto ctl = std::lower_bound(rec.control_remotes.begin(), rec.control_remotes.end(), remote);
+  if (ctl != rec.control_remotes.end() && *ctl == remote)
+    rec.control_remotes.erase(ctl);
   return "";
 }
 
@@ -378,7 +417,8 @@ std::vector<uint8_t> slot_record_encode(const SlotRecord &rec) {
   put_le(out, rec.open_ms, 4);
   put_le(out, rec.close_ms, 4);
   put_u8(out, (rec.has_my_position ? FLAG_HAS_MY : 0) | (rec.venetian ? FLAG_VENETIAN : 0) |
-                  (rec.tilt_inverted ? FLAG_TILT_INVERTED : 0));
+                  (rec.tilt_inverted ? FLAG_TILT_INVERTED : 0) |
+                  (rec.control_remotes.empty() ? 0 : FLAG_CONTROL_REMOTES));
   put_le(out, rec.my_position_bp, 2);
   put_u8(out, rec.repeat_count);
   put_u8(out, rec.tilt_steps);
@@ -391,6 +431,14 @@ std::vector<uint8_t> slot_record_encode(const SlotRecord &rec) {
   put_u8(out, static_cast<uint8_t>(rec.remotes.size()));
   for (uint32_t r : rec.remotes)
     put_le(out, r, 3);
+  if (!rec.control_remotes.empty()) {
+    uint8_t mask = 0;
+    for (size_t i = 0; i < rec.remotes.size(); i++) {
+      if (slot_remote_controls(rec, rec.remotes[i]))
+        mask |= 1u << i;
+    }
+    put_u8(out, mask);
+  }
   put_le(out, fnv1a(out.data(), out.size()), 4);
   return out;
 }
@@ -429,6 +477,15 @@ bool slot_record_decode(const uint8_t *data, size_t len, SlotRecord &out) {
     return false;
   for (size_t i = 0; i < count; i++)
     rec.remotes.push_back(rd.le(3));
+  if (flags & FLAG_CONTROL_REMOTES) {
+    const uint8_t mask = rd.le(1);
+    if (mask == 0 || (mask >> count) != 0)
+      return false;
+    for (size_t i = 0; i < count; i++) {
+      if (mask & (1u << i))
+        rec.control_remotes.push_back(rec.remotes[i]);
+    }
+  }
   if (!rd.ok || rd.pos != rd.len || !slot_record_check(rec).empty())
     return false;
   out = rec;
@@ -493,6 +550,8 @@ std::string somfy_backup_line(const BackupSlotRow &row) {
     if (!remotes.empty())
       remotes += ' ';
     remotes += slot_hex24(r);
+    if (slot_remote_controls(rec, r))
+      remotes += CONTROL_SUFFIX;
   }
   return join_row({
       "slot",

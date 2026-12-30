@@ -111,6 +111,11 @@ class TestCover : public somfy::SomfyCover {
   bool rx_active() const { return this->rx_sync_.active(); }
 };
 
+class TestHub : public somfy::SomfyRtsHub {
+ public:
+  using SomfyRtsHub::rx_is_duplicate_;
+};
+
 somfy::RtsDecodedFrame make_frame(uint32_t remote_code, somfy::RtsCommand command) {
   somfy::RtsDecodedFrame frame{};
   frame.remote_code = remote_code;
@@ -141,7 +146,7 @@ struct Rig {
   remote_transmitter::RemoteTransmitterComponent tx;
   remote_receiver::RemoteReceiverComponent rx;
   std::vector<somfy::RtsDecodedFrame> heard;  // every frame the hub decoded
-  somfy::SomfyRtsHub hub;
+  TestHub hub;
   TestCover cover;
 
   /// @param with_receiver false models a TX-only hub (RX is optional for RTS).
@@ -450,6 +455,89 @@ static void test_slot_remote_list_and_enable() {
   check(rig.cover.peek_next_rolling_code() == code_before + 1, "PROG spends one rolling code");
 }
 
+/// A control remote is unknown to the motor: its press becomes one command on
+/// the cover's own id and counter, sent only once the remote is quiet.
+static void test_control_remote_is_relayed() {
+  printf("Control remote\n");
+
+  auto as_control = [](Rig &rig) {
+    rig.cover.position = 0.0f;
+    rig.cover.add_receive_remote_code(FOREIGN_CODE);
+    rig.cover.add_control_remote_code(FOREIGN_CODE);
+  };
+  uint16_t code = 0x0100;
+  auto press = [&code](Rig &rig, somfy::RtsCommand command) {
+    auto frame = make_frame(FOREIGN_CODE, command);
+    frame.rolling_code = ++code;
+    rig.hub.rx_is_duplicate_(frame.remote_code, frame.rolling_code);  // the hub notes the time
+    rig.cover.on_rts_frame_(frame);
+    return frame;
+  };
+  auto sent = [](Rig &rig) {
+    g_millis += 2000;
+    rig.hub.on_receive(remote_base::RemoteReceiveData(as_received(rig.tx.last_data.get_data())));
+    return rig.heard.back();
+  };
+
+  {
+    // A real held button: repeats reach the hub, which hides them from covers.
+    Rig other;
+    other.cover.set_remote_code(FOREIGN_CODE);
+    other.cover.open();
+    const auto burst = as_received(other.tx.last_data.get_data());
+    Rig rig;
+    as_control(rig);
+    for (int i = 0; i < 10; i++) {
+      rig.hub.on_receive(remote_base::RemoteReceiveData(burst));
+      rig.advance(140);
+    }
+    check(rig.tx.transmit_count == 0 && rig.cover.current_operation == cover::COVER_OPERATION_IDLE,
+          "nothing sent or animated while the button is held");
+    rig.advance(400);
+    check(rig.tx.transmit_count == 1, "one command after release");
+    check(rig.cover.current_operation == cover::COVER_OPERATION_OPENING, "the estimate starts with it");
+    const auto frame = sent(rig);
+    check(frame.remote_code == REMOTE_CODE && frame.command == somfy::RtsCommand::Up, "sent as the slot's own UP");
+  }
+  {
+    Rig rig;
+    as_control(rig);
+    press(rig, somfy::RtsCommand::Up);
+    rig.advance(1000);
+    press(rig, somfy::RtsCommand::Up);
+    rig.advance(400);
+    check(rig.tx.transmit_count == 2, "pressed again while moving, UP is resent");
+    const auto my = press(rig, somfy::RtsCommand::My);
+    rig.advance(400);
+    check(rig.tx.transmit_count == 3 && rig.cover.current_operation == cover::COVER_OPERATION_IDLE,
+          "MY stops the cover");
+    rig.cover.on_rts_frame_(my);
+    rig.advance(400);
+    check(rig.tx.transmit_count == 3, "a late copy of the same press is not sent again");
+    press(rig, somfy::RtsCommand::Down);
+    rig.advance(60);
+    press(rig, somfy::RtsCommand::My);
+    rig.advance(400);
+    check(rig.tx.transmit_count == 3, "a move cancelled before it was sent leaves nothing to stop");
+    press(rig, somfy::RtsCommand::Prog);
+    rig.advance(400);
+    check(rig.tx.transmit_count == 3, "PROG is not relayed");
+    press(rig, somfy::RtsCommand::Down);
+    rig.advance(400);
+    check(sent(rig).command == somfy::RtsCommand::Down, "DOWN is sent as DOWN");
+  }
+  {
+    Rig rig;
+    as_control(rig);
+    rig.receive(REMOTE_CODE, somfy::RtsCommand::Up);
+    rig.advance(1000);
+    check(rig.tx.transmit_count == 0 && rig.cover.rx_active(), "a followed remote still sends nothing");
+    press(rig, somfy::RtsCommand::Up);
+    rig.advance(400);
+    check(rig.tx.transmit_count == 1 && !rig.cover.rx_active(), "a control press takes over from it");
+  }
+}
+
 int main() {
   printf("Somfy RTS host tests\n\n");
 
@@ -475,6 +563,8 @@ int main() {
   printf("\n");
   test_seeded_rolling_code_is_transmitted();
   test_slot_remote_list_and_enable();
+  printf("\n");
+  test_control_remote_is_relayed();
 
   printf("\n%d/%d checks passed\n", g_passed, g_checks);
   return g_passed == g_checks ? 0 : 1;

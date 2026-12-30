@@ -365,6 +365,30 @@ static void test_rx_and_heard_list() {
   check(counter("somfy", "KeyA") == LIVE_COUNTER, "RX never touches the counter");
 }
 
+/// Linking with control=1 makes the slot transmit for that remote.
+static void test_control_link() {
+  printf("control link\n");
+  nvs_with_slot0();
+  Boot boot;
+  check(!boot.act("link", 0, {{"remote", "111111"}, {"control", "x"}}).empty(), "control validates its value");
+  check(boot.act("link", 0, {{"remote", "111111"}, {"control", "1"}}).empty(), "link as control");
+  check(contains(boot.json(), "\"control\":[\"111111\"]"), "page shows it");
+  const int before = boot.tx.transmit_count;
+  boot.hub.deliver(STRANGER, somfy::RtsCommand::Down);
+  boot.advance(400);
+  check(boot.tx.transmit_count == before + 1 && counter("somfy", "KeyA") == LIVE_COUNTER + 1,
+        "a press is sent on the slot's counter");
+  Boot again;
+  again.hub.deliver(STRANGER, somfy::RtsCommand::Down);
+  again.advance(400);
+  check(again.tx.transmit_count == 1, "still a control remote after a reboot");
+  check(again.act("link", 0, {{"remote", "111111"}}).empty(), "switch it to follow");
+  again.advance(TRAVEL_MS + 1000);
+  again.hub.deliver(STRANGER, somfy::RtsCommand::Up);
+  again.advance(400);
+  check(again.tx.transmit_count == 1, "a follow remote sends nothing");
+}
+
 /// Page life cycle of a new virtual remote: create, pair, link, edit, delete.
 static void test_page_actions() {
   printf("page actions\n");
@@ -444,6 +468,7 @@ static void test_broken_record() {
 
 int main() {
   test_boot_from_nvs();
+  test_control_link();
   test_reboot_writes_nothing();
   test_tx_uses_the_slot_counter();
   test_rx_and_heard_list();

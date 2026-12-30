@@ -47,7 +47,14 @@ public:
     if (it == this->receive_remote_codes_.end() || *it != code)
       this->receive_remote_codes_.insert(it, code);
   }
-  void clear_receive_remote_codes() { this->receive_remote_codes_.clear(); }
+  /// A linked remote the motor does not know: its presses are sent on as this
+  /// cover's own commands.  Also needs add_receive_remote_code().
+  void add_control_remote_code(uint32_t code) { this->control_remote_codes_.push_back(code); }
+  void clear_receive_remote_codes() {
+    this->receive_remote_codes_.clear();
+    this->control_remote_codes_.clear();
+    this->relay_pending_ = false;
+  }
   void set_remote_code(uint32_t code) { this->remote_code_ = code; }
   /// Rolling-code counter; safe after setup (the old NVS handle is closed).
   void reconfigure_storage(const std::string &ns, const std::string &key);
@@ -92,12 +99,20 @@ protected:
   // RX state (for keeping HA in sync with physical remotes)
   std::vector<uint32_t> receive_remote_codes_;  // sorted; empty follows none
 
+  // Press of a control remote waiting for the remote to go quiet.
+  std::vector<uint32_t> control_remote_codes_;
+  bool relay_pending_{false};
+  RtsDecodedFrame relay_frame_{};  // kept once sent, to know a late copy
+
   // Physical-remote UI animation state.
   RxSyncAnimator rx_sync_;
 
   // RX handler (registered on hub)
   void on_rts_frame_(const RtsDecodedFrame &frame);
   bool is_allowed_remote_(uint32_t code) const;
+  bool is_control_remote_(uint32_t code) const;
+  void queue_relay_(const RtsDecodedFrame &frame);
+  void run_relay_();
   void start_rx_sync_(cover::CoverOperation op);
   void stop_rx_sync_();
 
