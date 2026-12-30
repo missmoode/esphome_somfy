@@ -330,6 +330,16 @@ void SomfySlotBank::append_json(std::string &out) {
         json_field(out, "target_node");
         json_string(out, rec.target_node == 0 ? "" : slot_hex24(rec.target_node));
       }
+      if (rec.protocol == SlotProtocol::RTS) {
+        json_field(out, "tilting");
+        out += rec.tilting ? "true" : "false";
+        json_field(out, "hold_open_ms");
+        out += std::to_string(rec.hold_open_ms);
+        json_field(out, "hold_close_ms");
+        out += std::to_string(rec.hold_close_ms);
+        json_field(out, "hold_delay_ms");
+        out += std::to_string(rec.hold_delay_ms);
+      }
       json_field(out, "remotes");
       out += '[';
       for (size_t r = 0; r < rec.remotes.size(); r++) {
@@ -506,6 +516,29 @@ std::string SomfySlotBank::update_(uint8_t i, const SlotParam &param, bool creat
         return "MY tilt step out of range";
       rec.my_tilt_step = static_cast<uint8_t>(value);
     }
+  } else {
+    if (param("tilting", text) && !parse_bool(text, rec.tilting))
+      return "tilting must be 0 or 1";
+    const auto held_time = [&](const char *name, uint32_t &ms) {
+      if (!param(name, text))
+        return true;
+      ms = 0;  // empty: same as the normal travel time
+      return text.empty() || parse_uint(text, DURATION_MS_MIN, DURATION_MS_MAX, ms);
+    };
+    if (!held_time("hold_open_ms", rec.hold_open_ms) || !held_time("hold_close_ms", rec.hold_close_ms))
+      return "held travel time out of range";
+    if (param("hold_delay_ms", text)) {
+      if (!parse_uint(text, 0, HOLD_DELAY_MS_MAX, value))
+        return "hold start delay out of range";
+      rec.hold_delay_ms = static_cast<uint16_t>(value);
+    }
+    if (!rec.tilting) {
+      // Not stored while the mode is off, so don't show them until a reboot.
+      const SlotRecord defaults;
+      rec.hold_open_ms = defaults.hold_open_ms;
+      rec.hold_close_ms = defaults.hold_close_ms;
+      rec.hold_delay_ms = defaults.hold_delay_ms;
+    }
   }
   if (param("counter", text) && !text.empty() && !parse_uint(text, 1, COUNTER_MAX, value))
     return "counter must be 1..65535";
@@ -609,6 +642,8 @@ void SomfyRtsSlots::apply_(uint8_t i) {
     cover.add_receive_remote_code(remote);
   for (const uint32_t remote : rec.control_remotes)
     cover.add_control_remote_code(remote);
+  cover.set_tilting(rec.tilting, rec.hold_open_ms != 0 ? rec.hold_open_ms : rec.open_ms,
+                    rec.hold_close_ms != 0 ? rec.hold_close_ms : rec.close_ms, rec.hold_delay_ms);
   cover.set_enabled(true);
 }
 

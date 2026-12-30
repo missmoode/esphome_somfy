@@ -52,6 +52,9 @@ struct RtsTiming {
   static constexpr int32_t SOFTWARE_SYNC_HIGH_USEC = 4550;
   static constexpr int32_t INTER_FRAME_GAP_USEC = 415 + 30000;
 
+  /// Start to start of two repeats, measured; a held button sends one each.
+  static constexpr uint32_t REPEAT_PERIOD_MS = 143;
+
   static constexpr uint8_t FIRST_FRAME_SYNC_COUNT = 2;
   static constexpr uint8_t REPEAT_FRAME_SYNC_COUNT = 7;
 };
@@ -88,6 +91,10 @@ class SomfyRtsHub : public Component, public remote_base::RemoteReceiverListener
   /// (callbacks see only the first copy), and one copy may be missed.
   bool rx_quiet() const { return millis() - this->rx_last_ms_ >= RX_QUIET_MS; }
 
+  /// How long the button was down, first to last copy heard, for one of the last
+  /// two presses; 0 for any other.
+  uint32_t rx_hold_ms(const RtsDecodedFrame &press) const;
+
   bool on_receive(remote_base::RemoteReceiveData data) override;
 
  protected:
@@ -102,6 +109,11 @@ class SomfyRtsHub : public Component, public remote_base::RemoteReceiverListener
   uint32_t rx_last_remote_{0};
   uint16_t rx_last_rolling_{0};
   uint32_t rx_last_ms_{0};
+  uint32_t rx_first_ms_{0};
+  // The press before it, so a quick next press does not lose its length.
+  uint32_t rx_prev_remote_{0};
+  uint16_t rx_prev_rolling_{0};
+  uint32_t rx_prev_hold_ms_{0};
   bool rx_last_valid_{false};
 
   bool decode_frame_(remote_base::RawTimingsView data, RtsDecodedFrame &decoded, bool debug_log = false);

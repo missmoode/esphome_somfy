@@ -268,8 +268,26 @@
         field("Tilt steps", "tilt_steps", s ? s.tilt_steps : 12, "number") +
         check("Tilt inverted", "tilt_inverted", s && s.tilt_inverted) +
         field("MY tilt step", "my_tilt_step", s ? s.my_tilt_step : 6, "number");
+    } else {
+      h += check("Jogs when held", "tilting", s && s.tilting) +
+        '<p class="hint">Tick if holding Up/Down on the remote moves the blind a little and a tap moves it all the way. Needs Repeats at 1 or 2. The jog settings will be forgotten if this is unticked.</p>' +
+        field("Held open time, s", "hold_open_s", s && s.hold_open_ms ? seconds(s.hold_open_ms) : "", "number", "blank: same as open time") +
+        field("Held close time, s", "hold_close_s", s && s.hold_close_ms ? seconds(s.hold_close_ms) : "", "number", "blank: same as close time") +
+        field("Hold start delay, ms", "hold_delay_ms", s ? s.hold_delay_ms : 200, "number");
     }
     return h;
+  }
+  // The jogs-when-held fields are not stored while it is off: lock them, so
+  // nothing typed there is lost without a word.
+  function wireTilting(form) {
+    var box = form.elements.tilting;
+    if (!box) return;
+    box.onchange = function () {
+      ["hold_open_s", "hold_close_s", "hold_delay_ms"].forEach(function (n) {
+        form.elements[n].disabled = !box.checked;
+      });
+    };
+    box.onchange();
   }
   function readForm(form, bank) {
     var v = function (n) { var e = form.elements[n]; return e ? e.value.trim() : ""; };
@@ -286,6 +304,11 @@
       p.tilt_steps = v("tilt_steps");
       p.tilt_inverted = form.elements.tilt_inverted.checked ? "1" : "0";
       p.my_tilt_step = v("my_tilt_step");
+    } else {
+      p.tilting = form.elements.tilting.checked ? "1" : "0";
+      p.hold_open_ms = v("hold_open_s") === "" ? "" : String(Math.round(parseFloat(v("hold_open_s")) * 1000));
+      p.hold_close_ms = v("hold_close_s") === "" ? "" : String(Math.round(parseFloat(v("hold_close_s")) * 1000));
+      p.hold_delay_ms = v("hold_delay_ms") || undefined;
     }
     return p;
   }
@@ -332,6 +355,7 @@
         }
         f.innerHTML = formFields(bank, null) + extra +
           '<div class="row"><button type="submit">Create</button><button type="button" class="ghost">Cancel</button></div>';
+        wireTilting(f);
         f.onsubmit = function (ev) {
           ev.preventDefault();
           var p = readForm(f, bank);
@@ -387,6 +411,7 @@
         field("Link a remote (hex)", "link", "", "text", "or pick one under Heard") +
         '<div class="row"><button type="submit">Save</button><button type="button" class="ghost" data-x="link">Link</button>' +
         '<button type="button" class="ghost" data-x="cancel">Cancel</button><button type="button" class="ghost danger" data-x="delete">Delete</button></div>';
+      wireTilting(f);
       f.onsubmit = function (ev) {
         ev.preventDefault();
         act("update", readForm(f, bank), function () { openForm = null; });

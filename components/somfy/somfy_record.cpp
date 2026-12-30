@@ -22,6 +22,8 @@ constexpr uint8_t FLAG_TILT_INVERTED = 0x04;
 /// A u8 mask over `remotes` follows them.  Absent without control remotes, so
 /// those records stay byte-identical to the ones older firmware reads.
 constexpr uint8_t FLAG_CONTROL_REMOTES = 0x08;
+/// The tilting mode fields close the record; absent when it is off, likewise.
+constexpr uint8_t FLAG_TILTING = 0x10;
 static_assert(SLOT_MAX_REMOTES <= 8, "the control mask is one byte");
 /// Marks a control remote in the backup's remotes cell ("0A0B0C:control").
 constexpr const char *CONTROL_SUFFIX = ":control";
@@ -49,12 +51,16 @@ enum Column : size_t {
   COL_TILT_INVERTED,
   COL_MY_TILT_STEP,
   COL_REMOTES,
+  COL_HOLD_OPEN_MS,
+  COL_HOLD_CLOSE_MS,
+  COL_HOLD_DELAY_MS,
   COLUMN_COUNT,
 };
 constexpr const char *BACKUP_HEADER = "# somfy backup v2\n";
 constexpr const char *BACKUP_COLUMNS =
     "kind,key,namespace,id,counter,protocol,slot,label,encryption_key,target_node,open_ms,close_ms,"
-    "my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,remotes";
+    "my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,remotes,"
+    "hold_open_ms,hold_close_ms,hold_delay_ms";
 
 uint32_t fnv1a(const uint8_t *data, size_t len) {
   uint32_t hash = FNV_OFFSET;
@@ -279,6 +285,16 @@ std::string parse_slot_row(const std::vector<std::string> &f, BackupSlotRow &r) 
   }
   if (!parse_remotes(f[COL_REMOTES], rec.remotes, rec.control_remotes))
     return "remotes must be up to " + std::to_string(SLOT_MAX_REMOTES) + " distinct hex ids";
+  // Tilting mode: all three cells or none (older backups lack the columns).
+  rec.tilting = !f[COL_HOLD_DELAY_MS].empty();
+  if (rec.tilting) {
+    if (!parse_field(f[COL_HOLD_OPEN_MS], 10, 0, UINT32_MAX, rec.hold_open_ms) ||
+        !parse_field(f[COL_HOLD_CLOSE_MS], 10, 0, UINT32_MAX, rec.hold_close_ms) ||
+        !parse_field(f[COL_HOLD_DELAY_MS], 10, 0, UINT16_MAX, rec.hold_delay_ms))
+      return "'Jogs when held' needs hold_open_ms, hold_close_ms and hold_delay_ms";
+  } else if (!f[COL_HOLD_OPEN_MS].empty() || !f[COL_HOLD_CLOSE_MS].empty()) {
+    return "hold_open_ms and hold_close_ms need hold_delay_ms";
+  }
   return slot_record_check(rec);
 }
 
@@ -361,6 +377,18 @@ std::string slot_record_check(const SlotRecord &rec) {
     if (r == 0 || r > REMOTE_ID_MAX || r == rec.remote_id || (i > 0 && r <= rec.remotes[i - 1]))
       return "remotes must be distinct 24-bit ids, sorted, other than the slot's own";
   }
+  if (rec.tilting) {
+    if (rec.protocol != SlotProtocol::RTS)
+      return "'Jogs when held' is RTS only";
+    if (rec.repeat_count > TAP_REPEATS_MAX)
+      return "'Jogs when held' needs repeats at 1 or 2; more counts as a held button";
+    for (const uint32_t ms : {rec.hold_open_ms, rec.hold_close_ms}) {
+      if (ms != 0 && (ms < DURATION_MS_MIN || ms > DURATION_MS_MAX))
+        return "held travel time out of range";
+    }
+    if (rec.hold_delay_ms > HOLD_DELAY_MS_MAX)
+      return "hold start delay must be at most " + std::to_string(HOLD_DELAY_MS_MAX) + " ms";
+  }
   if (!rec.control_remotes.empty() && rec.protocol != SlotProtocol::RTS)
     return "control remotes are RTS only";
   for (size_t i = 0; i < rec.control_remotes.size(); i++) {
@@ -418,7 +446,7 @@ std::vector<uint8_t> slot_record_encode(const SlotRecord &rec) {
   put_le(out, rec.close_ms, 4);
   put_u8(out, (rec.has_my_position ? FLAG_HAS_MY : 0) | (rec.venetian ? FLAG_VENETIAN : 0) |
                   (rec.tilt_inverted ? FLAG_TILT_INVERTED : 0) |
-                  (rec.control_remotes.empty() ? 0 : FLAG_CONTROL_REMOTES));
+                  (rec.control_remotes.empty() ? 0 : FLAG_CONTROL_REMOTES) | (rec.tilting ? FLAG_TILTING : 0));
   put_le(out, rec.my_position_bp, 2);
   put_u8(out, rec.repeat_count);
   put_u8(out, rec.tilt_steps);
@@ -438,6 +466,11 @@ std::vector<uint8_t> slot_record_encode(const SlotRecord &rec) {
         mask |= 1u << i;
     }
     put_u8(out, mask);
+  }
+  if (rec.tilting) {
+    put_le(out, rec.hold_open_ms, 4);
+    put_le(out, rec.hold_close_ms, 4);
+    put_le(out, rec.hold_delay_ms, 2);
   }
   put_le(out, fnv1a(out.data(), out.size()), 4);
   return out;
@@ -485,6 +518,12 @@ bool slot_record_decode(const uint8_t *data, size_t len, SlotRecord &out) {
       if (mask & (1u << i))
         rec.control_remotes.push_back(rec.remotes[i]);
     }
+  }
+  rec.tilting = flags & FLAG_TILTING;
+  if (rec.tilting) {
+    rec.hold_open_ms = rd.le(4);
+    rec.hold_close_ms = rd.le(4);
+    rec.hold_delay_ms = rd.le(2);
   }
   if (!rd.ok || rd.pos != rd.len || !slot_record_check(rec).empty())
     return false;
@@ -573,6 +612,9 @@ std::string somfy_backup_line(const BackupSlotRow &row) {
       rec.venetian ? (rec.tilt_inverted ? "1" : "0") : "",
       rec.venetian ? std::to_string(rec.my_tilt_step) : "",
       remotes,
+      rec.tilting ? std::to_string(rec.hold_open_ms) : "",
+      rec.tilting ? std::to_string(rec.hold_close_ms) : "",
+      rec.tilting ? std::to_string(rec.hold_delay_ms) : "",
   });
 }
 

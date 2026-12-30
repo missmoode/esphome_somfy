@@ -54,12 +54,16 @@ public:
     this->receive_remote_codes_.clear();
     this->control_remote_codes_.clear();
     this->relay_pending_ = false;
+    this->follow_pending_ = false;
   }
   void set_remote_code(uint32_t code) { this->remote_code_ = code; }
   /// Rolling-code counter; safe after setup (the old NVS handle is closed).
   void reconfigure_storage(const std::string &ns, const std::string &key);
   void set_initial_rolling_code(uint16_t code) { this->initial_rolling_code_ = code; }
   void set_repeat_count(int count) { this->repeat_count_ = count; }
+  /// Tilting mode: a tap travels fully, a held button moves a little. The hold
+  /// durations are full travel with the button held, less the start delay.
+  void set_tilting(bool tilting, uint32_t hold_open_ms, uint32_t hold_close_ms, uint32_t hold_delay_ms);
   /// A disabled cover (an empty slot) neither transmits nor follows remotes.
   void set_enabled(bool enabled) { this->enabled_ = enabled; }
 
@@ -93,6 +97,18 @@ protected:
   int repeat_count_{4};
   bool enabled_{true};
 
+  // Tilting mode
+  bool tilting_{false};
+  uint32_t hold_open_ms_{0};
+  uint32_t hold_close_ms_{0};
+  uint32_t hold_delay_ms_{0};
+  bool holding_{false};  // a held press was just sent and still moves the motor
+  uint32_t holding_start_ms_{0};
+  uint32_t holding_length_ms_{0};
+  void send_hold_(bool up, uint8_t repeats);
+  /// Move the estimate by a press held for `hold_ms`, first to last frame.
+  void apply_hold_(bool up, uint32_t hold_ms);
+
   // Rolling code storage
   std::unique_ptr<NVSRollingCodeStorage> storage_;
 
@@ -104,6 +120,13 @@ protected:
   bool relay_pending_{false};
   RtsDecodedFrame relay_frame_{};  // kept once sent, to know a late copy
 
+  // Tilting mode: a followed UP or DOWN waiting to turn out a tap or a hold.
+  bool follow_pending_{false};
+  RtsDecodedFrame follow_frame_;
+  uint32_t follow_heard_ms_{0};
+  bool is_hold_(uint32_t hold_ms) const;
+  void resolve_follow_();
+
   // Physical-remote UI animation state.
   RxSyncAnimator rx_sync_;
 
@@ -113,13 +136,14 @@ protected:
   bool is_control_remote_(uint32_t code) const;
   void queue_relay_(const RtsDecodedFrame &frame);
   void run_relay_();
-  void start_rx_sync_(cover::CoverOperation op);
+  void start_rx_sync_(cover::CoverOperation op, uint32_t start_ms);
   void stop_rx_sync_();
 
   // TX
   void log_and_send_(const char *label, RtsCommand cmd);
   void build_frame(std::array<uint8_t, 7> &bytes, RtsCommand command, uint16_t code);
-  void send_command(RtsCommand command);
+  void send_command(RtsCommand command) { this->send_command(command, static_cast<uint8_t>(this->repeat_count_)); }
+  bool send_command(RtsCommand command, uint8_t repeats);
   void open();
   void close();
   void stop();

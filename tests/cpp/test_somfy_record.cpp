@@ -69,7 +69,10 @@ bool same(const SlotRecord &a, const SlotRecord &b) {
                                                       a.tilt_inverted == b.tilt_inverted &&
                                                       a.my_tilt_step == b.my_tilt_step)) &&
          std::equal(std::begin(a.key), std::end(a.key), std::begin(b.key)) && a.target_node == b.target_node &&
-         a.remotes == b.remotes && a.control_remotes == b.control_remotes;
+         a.remotes == b.remotes && a.control_remotes == b.control_remotes &&
+         a.tilting == b.tilting &&
+         (!a.tilting || (a.hold_open_ms == b.hold_open_ms &&
+                         a.hold_close_ms == b.hold_close_ms && a.hold_delay_ms == b.hold_delay_ms));
 }
 
 bool decodes(const SlotRecord &rec) {
@@ -177,6 +180,36 @@ void test_control_remotes() {
   check(!slot_record_check(r).empty(), "a control remote must be linked");
   r = iohc_record();
   check(slot_add_remote(r, 0x150000, true).empty() && !slot_record_check(r).empty(), "refused for io-homecontrol");
+}
+
+void test_tilting() {
+  std::printf("tilting mode\n");
+  SlotRecord r = rts_record();
+  const std::vector<uint8_t> before = slot_record_encode(r);
+  r.tilting = true;
+  check(!slot_record_check(r).empty(), "refused with repeats that read as a held button");
+  r.repeat_count = 1;
+  r.hold_open_ms = 41000;
+  r.hold_close_ms = 39000;
+  r.hold_delay_ms = 350;
+  slot_add_remote(r, 0x150000, true);
+  check(slot_record_check(r).empty() && decodes(r), "record round trip, with a control remote too");
+  BackupFile file;
+  check(parses(slot_line(r), file) && same(file.slots[0].rec, r), "backup round trip");
+  SlotRecord bad = r;
+  bad.hold_open_ms = 5;
+  check(!slot_record_check(bad).empty(), "held time bounds");
+  bad = r;
+  bad.hold_delay_ms = HOLD_DELAY_MS_MAX + 1;
+  check(!slot_record_check(bad).empty(), "start delay bound");
+  bad = iohc_record();
+  bad.repeat_count = 1;
+  bad.tilting = true;
+  check(!slot_record_check(bad).empty(), "refused for io-homecontrol");
+  check(slot_record_encode(rts_record()) == before, "off leaves the blob in the old layout");
+  std::string old = slot_line(rts_record());
+  old = old.substr(0, old.size() - 4) + "\n";  // the three new cells, all empty
+  check(parses(old, file) && same(file.slots[0].rec, rts_record()), "a backup without the new columns restores");
 }
 
 void test_remotes() {
@@ -300,6 +333,7 @@ int main() {
   test_record_rules();
   test_remotes();
   test_control_remotes();
+  test_tilting();
   test_blob();
   test_hex();
   test_backup_round_trip();

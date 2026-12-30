@@ -11,6 +11,12 @@ namespace somfy {
 
 static const char *TAG = "somfy.rts";
 
+// In tilting mode more than two repeats read as a held button; halfway between
+// two and three, so timing jitter does not matter.
+static constexpr uint32_t HOLD_MIN_MS = RtsTiming::REPEAT_PERIOD_MS * 5 / 2;
+/// Longest held press sent on, ~3 s: the node is deaf and STOP waits meanwhile.
+static constexpr uint32_t HOLD_REPEATS_MAX = 20;
+
 // ---------------------------------------------------------------------------
 // RX callback from hub
 // ---------------------------------------------------------------------------
@@ -24,15 +30,19 @@ void SomfyCover::on_rts_frame_(const RtsDecodedFrame &frame) {
     return;
   }
 
+  // A new press ends the one before it.
+  this->resolve_follow_();
+
   switch (frame.command) {
     case RtsCommand::Up:
     case RtsCommand::MyUp:
-      this->start_rx_sync_(cover::COVER_OPERATION_OPENING);
-      break;
-
     case RtsCommand::Down:
     case RtsCommand::MyDown:
-      this->start_rx_sync_(cover::COVER_OPERATION_CLOSING);
+      this->follow_frame_ = frame;
+      this->follow_heard_ms_ = millis();
+      this->follow_pending_ = true;
+      if (!this->tilting_)
+        this->resolve_follow_();  // a hold is no different from a tap
       break;
 
     case RtsCommand::My:
@@ -43,6 +53,24 @@ void SomfyCover::on_rts_frame_(const RtsDecodedFrame &frame) {
     default:
       break;
   }
+}
+
+bool SomfyCover::is_hold_(uint32_t hold_ms) const { return this->tilting_ && hold_ms >= HOLD_MIN_MS; }
+
+void SomfyCover::resolve_follow_() {
+  if (!this->follow_pending_)
+    return;
+  this->follow_pending_ = false;
+  const RtsDecodedFrame &frame = this->follow_frame_;
+  const bool up = frame.command == RtsCommand::Up || frame.command == RtsCommand::MyUp;
+  const uint32_t hold_ms = this->hub_->rx_hold_ms(frame);
+  if (this->is_hold_(hold_ms)) {
+    this->rx_sync_.stop();
+    this->current_operation = cover::COVER_OPERATION_IDLE;
+    this->apply_hold_(up, hold_ms);
+    return;
+  }
+  this->start_rx_sync_(up ? cover::COVER_OPERATION_OPENING : cover::COVER_OPERATION_CLOSING, this->follow_heard_ms_);
 }
 
 // ---------------------------------------------------------------------------
@@ -83,6 +111,17 @@ void SomfyCover::run_relay_() {
     return;
   }
   const bool up = this->relay_frame_.command == RtsCommand::Up;
+  const uint32_t hold_ms = this->hub_->rx_hold_ms(this->relay_frame_);
+  if (this->is_hold_(hold_ms)) {
+    // Hold for as long as the button was, as far as one transmission goes.
+    if (this->current_operation != cover::COVER_OPERATION_IDLE) {
+      ESP_LOGD(TAG, "Held press ignored: the cover is travelling");
+      return;
+    }
+    const uint32_t repeats = (hold_ms + RtsTiming::REPEAT_PERIOD_MS / 2) / RtsTiming::REPEAT_PERIOD_MS;
+    this->send_hold_(up, static_cast<uint8_t>(std::min<uint32_t>(repeats, HOLD_REPEATS_MAX)));
+    return;
+  }
   const auto op = up ? cover::COVER_OPERATION_OPENING : cover::COVER_OPERATION_CLOSING;
   const float target = up ? cover::COVER_OPEN : cover::COVER_CLOSED;
   if (!this->rx_sync_.active() && this->current_operation == op) {
@@ -99,10 +138,40 @@ void SomfyCover::run_relay_() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Tilting mode: held presses
+// ---------------------------------------------------------------------------
+
+void SomfyCover::set_tilting(bool tilting, uint32_t hold_open_ms, uint32_t hold_close_ms, uint32_t hold_delay_ms) {
+  this->tilting_ = tilting;
+  this->hold_open_ms_ = hold_open_ms;
+  this->hold_close_ms_ = hold_close_ms;
+  this->hold_delay_ms_ = hold_delay_ms;
+}
+
+void SomfyCover::send_hold_(bool up, uint8_t repeats) {
+  if (!this->send_command(up ? RtsCommand::Up : RtsCommand::Down, repeats))
+    return;
+  this->holding_ = true;
+  this->holding_start_ms_ = millis();
+  // The wake-up and first frame, the repeats, and silence that reads as release.
+  this->holding_length_ms_ = (repeats + 3) * RtsTiming::REPEAT_PERIOD_MS;
+  this->apply_hold_(up, repeats * RtsTiming::REPEAT_PERIOD_MS);
+}
+
+void SomfyCover::apply_hold_(bool up, uint32_t hold_ms) {
+  const uint32_t full_ms = up ? this->hold_open_ms_ : this->hold_close_ms_;
+  if (hold_ms > this->hold_delay_ms_) {
+    const float moved = static_cast<float>(hold_ms - this->hold_delay_ms_) / static_cast<float>(full_ms);
+    this->position = std::clamp(this->position + (up ? moved : -moved), 0.0f, 1.0f);
+  }
+  this->publish_state();
+}
+
 // The motor reports nothing back, so the position is dead-reckoned from the
 // configured travel durations for as long as we believe it is moving.
-void SomfyCover::start_rx_sync_(cover::CoverOperation op) {
-  this->rx_sync_.start(op == cover::COVER_OPERATION_OPENING, this->position, millis());
+void SomfyCover::start_rx_sync_(cover::CoverOperation op, uint32_t start_ms) {
+  this->rx_sync_.start(op == cover::COVER_OPERATION_OPENING, this->position, start_ms);
   this->current_operation = op;
   this->publish_state();
 }
@@ -171,7 +240,11 @@ void SomfyCover::setup() {
 // ---------------------------------------------------------------------------
 
 void SomfyCover::loop() {
+  if (this->follow_pending_ && this->hub_->rx_quiet())
+    this->resolve_follow_();
   this->run_relay_();
+  if (this->holding_ && millis() - this->holding_start_ms_ >= this->holding_length_ms_)
+    this->holding_ = false;
 
   if (this->rx_sync_.active()) {
     const uint32_t full_duration_ms = this->rx_sync_.opening() ? this->open_duration_ : this->close_duration_;
@@ -198,6 +271,11 @@ cover::CoverTraits SomfyCover::get_traits() {
 }
 
 void SomfyCover::control(const cover::CoverCall &call) {
+  this->resolve_follow_();
+  // A held press ends by itself, and MY on a stopped motor means "go to favourite".
+  if (call.get_stop() && this->holding_)
+    return;
+
   // A command from Home Assistant supersedes a physical-remote animation. The
   // animator owns current_operation while it runs, so hand a clean IDLE state to
   // the base machine rather than letting it resume from a stale travel clock.
@@ -251,19 +329,20 @@ void SomfyCover::build_frame(std::array<uint8_t, 7> &bytes, RtsCommand command, 
   }
 }
 
-void SomfyCover::send_command(RtsCommand command) {
+bool SomfyCover::send_command(RtsCommand command, uint8_t repeats) {
   if (!this->enabled_ || this->remote_code_ == 0) {
     ESP_LOGW(TAG, "TX refused: no remote configured for this slot");
-    return;
+    return false;
   }
   const uint16_t rolling_code = this->storage_->nextCode();
   if (rolling_code == 0) {
     ESP_LOGE(TAG, "TX aborted: rolling-code storage unavailable or exhausted");
-    return;
+    return false;
   }
   std::array<uint8_t, 7> frame;
   build_frame(frame, command, rolling_code);
-  this->hub_->send_frame(frame, static_cast<uint8_t>(this->repeat_count_));
+  this->hub_->send_frame(frame, repeats);
+  return true;
 }
 
 } // namespace somfy

@@ -229,10 +229,35 @@ press a button, and under *Heard* pick the slot and press **Control**. Don't pai
 
 - Up, Down and MY are sent on. PROG and button combinations are ignored.
 - The command goes out about 0.3 s after the button is **released**, since the node cannot transmit over
-  the remote. This includes MY (stop). Holding a button sends one ordinary command.
+  the remote. This includes MY (stop). Holding a button sends one ordinary command, except with
+  [Jogs when held](#jogs-when-held-rts) on.
 - The remote does nothing while the node is off; keep a paired remote or channel as a fallback.
 - Firmware without this feature reports a slot with a control remote as unreadable. Switch it back to
   follow, or unlink it, before going back.
+
+### Jogs when held (RTS)
+
+On some Somfy motors a tap is full travel and a held button moves the blind a little (Somfy's tilting mode, meant
+for slats, but also found on blinds without them). If yours does that, turn on **Jogs when held** in the slot's form
+and set **Repeats** to 1 or 2 (more counts as a held button).
+
+It only keeps the position right when a button is held; the cover in Home Assistant stays the same.
+
+- The position moves by `(held time - start delay) / held travel time`. The held travel times are for a full open
+  and close with the button **held**; blank uses the normal ones. If the remote stops sending before the end, time
+  one hold and divide by the part of the travel it covered.
+- To tune the *hold start delay*, start fully closed, hold Up on a linked remote for about a second, 20 times, and
+  compare the position in Home Assistant with the blind: raise the delay if it reads too high, lower it if too low.
+
+Linked remotes work the same way: a tap is full travel, a held button a jog.
+
+- A **followed** remote moves the position estimate once the button is released.
+- A **control** remote's hold is sent on after release, for as long as the button was held, up to about 3 s.
+  It is ignored while the cover travels.
+
+It stays an estimate; a full open or close resets it. Motors set the other way round (tap to tilt, hold to
+travel) are not supported. Turn the mode off before going back to firmware without it, or the slot reads as
+unreadable there.
 
 ### What each control does
 
@@ -295,12 +320,12 @@ The **Backup & restore** card downloads one CSV file and uploads it again.
 > don't trust, protect the web server with `auth:`, since anyone who reaches the page can download it.
 
 - The file starts with `# somfy backup v2`, then the header
-  `kind,key,namespace,id,counter,protocol,slot,label,encryption_key,target_node,open_ms,close_ms,my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,remotes`.
+  `kind,key,namespace,id,counter,protocol,slot,label,encryption_key,target_node,open_ms,close_ms,my_position_bp,repeat_count,venetian,tilt_steps,tilt_inverted,my_tilt_step,remotes,hold_open_ms,hold_close_ms,hold_delay_ms`.
   Each `kind` fills only its own columns:
   - `slot`: one row per used slot: the counter's `key` and `namespace`, the remote `id` (hex), the next
     rolling code as `counter`, then protocol, slot number, label, key and node id (iohc), times in ms, MY
     position in hundredths of a percent, repeat count, the tilt fields and the linked remotes (hex,
-    space-separated, `:control` after a control remote's id).
+    space-separated, `:control` after a control remote's id) and, with *Jogs when held* only, the hold fields.
   - `rts` / `iohc`: a counter only (the first five columns), as written by the YAML-cover firmware. It
     restores the counter of the slot that uses that `key`, `namespace` and `id`; other rows are skipped.
 - Restore **validates the whole file before it writes anything**. A malformed row refuses the file and

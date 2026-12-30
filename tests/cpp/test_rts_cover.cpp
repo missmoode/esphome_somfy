@@ -538,6 +538,80 @@ static void test_control_remote_is_relayed() {
   }
 }
 
+/// Tilting mode: the length of a physical press decides what it does.
+static void test_held_remote() {
+  printf("Tilting mode, held remote\n");
+  Rig source;
+  source.cover.set_remote_code(FOREIGN_CODE);
+  auto next_burst = [&source](bool up) {
+    if (up) {
+      source.cover.open();
+    } else {
+      source.cover.close();
+    }
+    return as_received(source.tx.last_data.get_data());
+  };
+  auto press = [](Rig &rig, const remote_base::RawTimings &burst, int repeats, uint32_t gap = 400) {
+    rig.hub.on_receive(remote_base::RemoteReceiveData(burst));
+    for (int i = 0; i < repeats; i++) {
+      rig.advance(140);
+      rig.hub.on_receive(remote_base::RemoteReceiveData(burst));
+    }
+    rig.advance(gap);
+  };
+  auto setup = [](Rig &rig, bool tilting) {
+    rig.cover.position = 0.5f;
+    rig.cover.set_repeat_count(1);
+    rig.cover.add_receive_remote_code(FOREIGN_CODE);
+    rig.cover.set_tilting(tilting, 20000, 20000, 100);
+  };
+  constexpr float STEP = (10 * 140 - 100) / 20000.0f;
+
+  {
+    Rig rig;
+    setup(rig, true);
+    press(rig, next_burst(true), 10);
+    check(rig.tx.transmit_count == 0 && !rig.cover.rx_active(), "a followed hold is no full travel");
+    check_close(rig.cover.position, 0.5f + STEP, 0.0001f, "it moves the estimate by the held time");
+    press(rig, next_burst(false), 10, 160);
+    press(rig, next_burst(false), 10);
+    check_close(rig.cover.position, 0.5f - STEP, 0.0001f, "two holds in quick succession both count");
+    press(rig, next_burst(true), 2);
+    check(rig.cover.rx_active(), "a tap (two repeats) is full travel");
+    check_close(rig.cover.position, 0.5f - STEP + 680.0f / TRAVEL_MS, 0.005f, "counted from the first frame");
+  }
+  {
+    Rig rig;
+    setup(rig, false);
+    rig.hub.on_receive(remote_base::RemoteReceiveData(next_burst(true)));
+    check(rig.cover.rx_active(), "outside tilting mode any press is full travel, at once");
+  }
+  {
+    Rig rig;
+    setup(rig, true);
+    rig.cover.add_control_remote_code(FOREIGN_CODE);
+    rig.cover.open();
+    const size_t tap = rig.tx.last_data.get_data().size();
+    press(rig, next_burst(true), 10);
+    const size_t held = rig.tx.last_data.get_data().size();
+    check(rig.tx.transmit_count == 2 && held > 5 * tap / 2, "a control hold is sent on as a hold");
+    check_close(rig.cover.position, 0.5f + (10 * 143 - 100) / 20000.0f, 0.0001f, "estimate moves with what was sent");
+    check(rig.cover.current_operation == cover::COVER_OPERATION_IDLE, "entity stays at rest");
+    rig.cover.make_call().set_command_stop().perform();
+    check(rig.tx.transmit_count == 2, "stop during it sends no MY (it would go to favourite)");
+    rig.advance(3000);
+    rig.cover.make_call().set_command_stop().perform();
+    check(rig.tx.transmit_count == 3, "and does again afterwards");
+    press(rig, next_burst(true), 60);
+    check(rig.tx.transmit_count == 4 && rig.tx.last_data.get_data().size() < 2 * held + tap, "a long hold is capped");
+    rig.advance(4000);
+    press(rig, next_burst(false), 1);
+    check(rig.tx.last_data.get_data().size() == tap &&
+              rig.cover.current_operation == cover::COVER_OPERATION_CLOSING,
+          "a control tap is still full travel");
+  }
+}
+
 int main() {
   printf("Somfy RTS host tests\n\n");
 
@@ -565,6 +639,8 @@ int main() {
   test_slot_remote_list_and_enable();
   printf("\n");
   test_control_remote_is_relayed();
+  printf("\n");
+  test_held_remote();
 
   printf("\n%d/%d checks passed\n", g_passed, g_checks);
   return g_passed == g_checks ? 0 : 1;

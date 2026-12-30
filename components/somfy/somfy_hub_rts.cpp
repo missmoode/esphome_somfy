@@ -367,11 +367,23 @@ bool SomfyRtsHub::rx_is_duplicate_(uint32_t remote_code, uint16_t rolling_code) 
     return true;
   }
 
+  this->rx_prev_remote_ = this->rx_last_remote_;
+  this->rx_prev_rolling_ = this->rx_last_rolling_;
+  this->rx_prev_hold_ms_ = this->rx_last_ms_ - this->rx_first_ms_;
+  this->rx_first_ms_ = now;
   this->rx_last_valid_ = true;
   this->rx_last_remote_ = remote_code;
   this->rx_last_rolling_ = rolling_code;
   this->rx_last_ms_ = now;
   return false;
+}
+
+uint32_t SomfyRtsHub::rx_hold_ms(const RtsDecodedFrame &press) const {
+  if (press.remote_code == this->rx_last_remote_ && press.rolling_code == this->rx_last_rolling_)
+    return this->rx_last_ms_ - this->rx_first_ms_;
+  if (press.remote_code == this->rx_prev_remote_ && press.rolling_code == this->rx_prev_rolling_)
+    return this->rx_prev_hold_ms_;
+  return 0;
 }
 
 bool SomfyRtsHub::on_receive(remote_base::RemoteReceiveData data) {

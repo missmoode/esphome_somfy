@@ -46,6 +46,9 @@ constexpr uint32_t DURATION_MS_MAX = 600000;
 /// Frame repeats per press; each RTS repeat blocks the loop ~140 ms.
 constexpr uint8_t REPEAT_COUNT_MIN = 1;
 constexpr uint8_t REPEAT_COUNT_MAX = 20;
+/// RTS tilting mode: a motor takes more than two repeats for a held button.
+constexpr uint8_t TAP_REPEATS_MAX = 2;
+constexpr uint16_t HOLD_DELAY_MS_MAX = 2000;
 /// Venetian tilt detents.
 constexpr uint8_t TILT_STEPS_MAX = 254;
 
@@ -66,6 +69,12 @@ struct SlotRecord {
   uint8_t tilt_steps{12};
   bool tilt_inverted{false};
   uint8_t my_tilt_step{6};
+  /// RTS motor in tilting mode: a tap travels fully, a held button moves a
+  /// little.  The fields below apply only then.
+  bool tilting{false};
+  uint32_t hold_open_ms{0};    ///< full travel with the button held; 0 = open_ms
+  uint32_t hold_close_ms{0};   ///< likewise; 0 = close_ms
+  uint16_t hold_delay_ms{200};  ///< held time that moves nothing
   uint8_t key[IOHC_KEY_BYTES]{};  ///< io-homecontrol only; all zero for RTS
   uint32_t target_node{0};        ///< 2W only
   std::vector<uint32_t> remotes;  ///< sorted, unique

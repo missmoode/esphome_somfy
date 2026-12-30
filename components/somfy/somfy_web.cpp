@@ -30,6 +30,7 @@ static constexpr uint32_t REBOOT_DELAY_MS = 500;
 static const char *const SLOT_PARAMS[] = {
     "bank",     "slot",    "action",         "label",       "remote_id",  "counter",       "open_ms",
     "close_ms", "repeat",  "my_bp",          "venetian",    "tilt_steps", "tilt_inverted", "my_tilt_step",
+    "tilting",  "hold_open_ms",   "hold_close_ms", "hold_delay_ms",
     "remote",   "control",  "protocol", "encryption_key", "target_node",
 };
 

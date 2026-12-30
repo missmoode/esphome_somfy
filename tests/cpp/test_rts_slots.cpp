@@ -389,6 +389,24 @@ static void test_control_link() {
   check(again.tx.transmit_count == 1, "a follow remote sends nothing");
 }
 
+/// Tilting mode from the page to the air.
+static void test_tilting_slot() {
+  printf("tilting slot\n");
+  nvs_with_slot0();
+  Boot boot;
+  check(!boot.act("update", 0, {{"tilting", "1"}}).empty(), "refused at 4 repeats");
+  check(boot.act("update", 0, {{"tilting", "0"}, {"hold_open_ms", "117000"}}).empty() &&
+            boot.bank.store().record(0).hold_open_ms == 0,
+        "off: the page does not show values that are not stored");
+  check(boot.act("update", 0, {{"tilting", "1"}, {"repeat", "1"}, {"hold_close_ms", "41000"}, {"hold_open_ms", ""}}).empty(),
+        "turned on");
+  check(!boot.bank.reboot_needed(), "no reboot needed");
+  check(contains(boot.json(), "\"tilting\":true,\"hold_open_ms\":0,\"hold_close_ms\":41000"), "page shows it");
+  Boot again;
+  check(again.bank.store().record(0).tilting && again.bank.store().record(0).hold_close_ms == 41000,
+        "kept over a reboot");
+}
+
 /// Page life cycle of a new virtual remote: create, pair, link, edit, delete.
 static void test_page_actions() {
   printf("page actions\n");
@@ -469,6 +487,7 @@ static void test_broken_record() {
 int main() {
   test_boot_from_nvs();
   test_control_link();
+  test_tilting_slot();
   test_reboot_writes_nothing();
   test_tx_uses_the_slot_counter();
   test_rx_and_heard_list();
